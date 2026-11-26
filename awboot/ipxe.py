@@ -1,0 +1,140 @@
+"""iPXE script rendering and verified first-boot awnix-seed.json generation."""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Dict, Optional
+
+from .models import BootImage, HostRecord, HostState
+
+
+def render_ipxe(
+    host: Optional[HostRecord],
+    image: Optional[BootImage],
+    *,
+    base_url: str,
+    allow_unknown: bool = False,
+) -> str:
+    """Render a deterministic #!ipxe script for a host.
+
+    Hosts in localboot/enrolled/failed/installing (or unknown hosts when
+    allow_unknown=False) exit cleanly to local disk so bare-metal machines
+    never get trapped in a PXE boot loop.
+    """
+    base = base_url.rstrip("/")
+    if host is None:
+        if not allow_unknown:
+            return (
+                "#!ipxe\n"
+                "echo awboot: unknown MAC -- exiting to local disk\n"
+                "exit 0\n"
+            )
+        return (
+            "#!ipxe\n"
+            "echo awboot: unknown MAC -- chainloading discovery\n"
+            f"chain {base}/boot/${{net0/mac}}.ipxe || exit 0\n"
+        )
+
+    if host.state not in (HostState.PXE_ONCE, HostState.STAGED):
+        return (
+            "#!ipxe\n"
+            f"echo awboot: {host.hostname} ({host.mac}) state={host.state.value} -- booting local disk\n"
+            "exit 0\n"
+        )
+
+    if image is None or not image.kernel:
+        return (
+            "#!ipxe\n"
+            f"echo awboot: {host.hostname} ({host.mac}) missing boot image/kernel -- exiting to local disk\n"
+            "exit 0\n"
+        )
+
+    kernel_url = image.kernel if image.kernel.startswith(("http://", "https://")) else f"{base}/artifacts/{image.kernel.lstrip('/')}"
+    initrd_url = ""
+    if image.initrd:
+        initrd_url = image.initrd if image.initrd.startswith(("http://", "https://")) else f"{base}/artifacts/{image.initrd.lstrip('/')}"
+
+    seed_url = f"{base}/seed/{host.mac}.json"
+    ack_url = f"{base}/api/v1/boot/ack"
+
+    kargs = [
+        f"awnix.hostname={host.hostname}",
+        f"awnix.mac={host.mac}",
+        f"awnix.seed={seed_url}",
+        f"awnix.ack={ack_url}",
+    ]
+    if image.rootfs_url:
+        rurl = image.rootfs_url if image.rootfs_url.startswith(("http://", "https://")) else f"{base}/artifacts/{image.rootfs_url.lstrip('/')}"
+        kargs.append(f"awnix.rootfs={rurl}")
+    if image.sha256:
+        kargs.append(f"awnix.sha256={image.sha256}")
+    if image.oci_ref:
+        kargs.append(f"awnix.oci={image.oci_ref}")
+    if image.kernel_args:
+        kargs.append(image.kernel_args.strip())
+    if host.extra_kargs:
+        kargs.append(host.extra_kargs.strip())
+
+    lines = [
+        "#!ipxe",
+        f"echo awboot: provisioning {host.hostname} ({host.mac}, {host.arch.value}) -> {image.name}",
+    ]
+    if initrd_url:
+        initrd_name = initrd_url.rsplit("/", 1)[-1]
+        kargs.insert(0, f"initrd={initrd_name}")
+        lines.append(f"initrd {initrd_url} || goto failed")
+    lines.append(f"kernel {kernel_url} {' '.join(kargs)} || goto failed")
+    lines.append("boot || goto failed")
+    lines.append(":failed")
+    lines.append("echo awboot: netboot failed -- falling back to local disk")
+    lines.append("exit 1")
+    return "\n".join(lines) + "\n"
+
+
+def render_seed(
+    host: HostRecord,
+    image: Optional[BootImage],
+    *,
+    base_url: str,
+    tailscale_auth_key: str = "",
+) -> Dict[str, Any]:
+    """Render a deterministic, verifiable first-boot awnix-seed.json payload."""
+    base = base_url.rstrip("/")
+    payload: Dict[str, Any] = {
+        "schema": 1,
+        "generator": "awboot",
+        "hostname": host.hostname,
+        "mac": host.mac,
+        "arch": host.arch.value,
+        "serial": host.serial,
+        "image": {
+            "name": image.name if image else host.image_name,
+            "layer": image.layer if image else "",
+            "oci_ref": image.oci_ref if image else "",
+            "sha256": image.sha256 if image else "",
+        },
+        "ssh": {
+            "permit_root_login": "prohibit-password",
+            "authorized_keys": list(host.ssh_authorized_keys),
+        },
+        "network": {
+            "interface_agnostic_nm": True,
+            "wifi_ssid": host.wifi_ssid,
+            "selinux_restorecon_paths": [
+                "/etc/NetworkManager/system-connections",
+                "/var/lib/tailscale",
+                "/var/roothome/.ssh",
+            ],
+        },
+        "callbacks": {
+            "greenboot_ack_url": f"{base}/api/v1/boot/ack",
+        },
+    }
+    if tailscale_auth_key:
+        payload["tailscale"] = {"auth_key": tailscale_auth_key, "rejoin": True}
+    elif host.tailscale_auth_key_ref:
+        payload["tailscale"] = {"auth_key_ref": host.tailscale_auth_key_ref, "rejoin": True}
+
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    payload["sha256"] = hashlib.sha256(canonical).hexdigest()
+    return payload

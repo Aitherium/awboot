@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "awboot"
+version = "0.1.0"
+description = "Verifiable PXE, iPXE, UEFI HTTP Boot, and in-place bootc bare-metal provisioning for x86_64 and aarch64 fleets."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{name = "Aither World", email = "dev@aitherium.com"}]
+license = {text = "MIT"}
+
+[project.scripts]
+awboot = "awboot.cli:main"
+
+[tool.setuptools.packages]
+find = {}
