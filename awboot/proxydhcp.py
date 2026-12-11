@@ -72,6 +72,7 @@ def parse_pxe_packet(pkt: bytes) -> Optional[Dict[str, object]]:
     arch_code = struct.unpack("!H", opts[93][:2])[0] if 93 in opts and len(opts[93]) >= 2 else 0
     arch = ARCH_BY_PXE_CODE.get(arch_code, Arch.X86_64)
     is_http_boot = vendor.startswith("HTTPClient") or arch_code in HTTP_BOOT_ARCH_CODES
+    is_ipxe = (175 in opts) or (b"iPXE" in opts.get(77, b""))
     return {
         "xid": xid,
         "flags": flags,
@@ -82,6 +83,7 @@ def parse_pxe_packet(pkt: bytes) -> Optional[Dict[str, object]]:
         "arch_code": arch_code,
         "arch": arch,
         "is_http_boot": is_http_boot,
+        "is_ipxe": is_ipxe,
     }
 
 
@@ -151,7 +153,7 @@ class ProxyDHCPServer:
     def _default_bootfile(self, req: Dict[str, object]) -> str:
         arch: Arch = req["arch"]  # type: ignore[assignment]
         mac = str(req["mac"])
-        if req["is_http_boot"]:
+        if req["is_http_boot"] or req.get("is_ipxe"):
             return f"{self.http_base_url}/boot/{mac}.ipxe"
         if arch == Arch.AARCH64:
             return "ipxe-arm64.efi"
@@ -187,10 +189,14 @@ class ProxyDHCPServer:
                 continue
             bootfile = self.bootfile_resolver(req)
             reply = build_proxy_reply(req, server_ip=self.server_ip, bootfile=bootfile)
+            # RFC 2131: DHCPDISCOVER arrives from 0.0.0.0:68; sending back to
+            # 0.0.0.0 routes to loopback on Linux instead of broadcasting on LAN.
+            dest = ("255.255.255.255", addr[1] or 68) if addr[0] in ("0.0.0.0", "") else addr
             try:
-                self._sock.sendto(reply, addr)
+                self._sock.sendto(reply, dest)
+                print(f"[proxydhcp] reply mac={req['mac']} arch={req['arch'].value} ipxe={bool(req.get('is_ipxe'))} dest={dest[0]}:{dest[1]} bootfile={bootfile}", flush=True)
             except OSError as exc:
-                logger.warning("proxydhcp send failed to %s: %s", addr, exc)
+                logger.warning("proxydhcp send failed to %s: %s", dest, exc)
                 continue
             if self.on_event:
                 self.on_event(

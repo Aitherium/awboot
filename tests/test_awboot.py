@@ -17,7 +17,7 @@ PKG_ROOT = Path(__file__).resolve().parents[1]
 if str(PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(PKG_ROOT))
 
-from awboot.cli import main as cli_main  # noqa: E402
+from awboot.cli import build_pxe_kickstart, main as cli_main  # noqa: E402
 from awboot.http_server import BootHTTPServer  # noqa: E402
 from awboot.ipxe import render_ipxe, render_seed  # noqa: E402
 from awboot.models import (  # noqa: E402
@@ -328,3 +328,326 @@ def test_aitherboot_fastapi_service(tmp_path: Path) -> None:
 
     ack = client.post("/api/v1/boot/ack", json={"mac": "02:00:5e:00:53:aa", "status": "ok", "kernel": "6.19.14"})
     assert ack.status_code == 200 and ack.json()["host"]["state"] == "localboot"
+
+
+def test_host_state_armed_alias_and_sqlite_compat(tmp_path: Path) -> None:
+    assert HostState("armed") == HostState.PXE_ONCE
+    assert HostState("ARMED") == HostState.PXE_ONCE
+
+    db_path = tmp_path / "awboot.db"
+    store = BootStore(db_path)
+    store.upsert_host(HostRecord(mac="02:00:5e:00:53:b1", hostname="legacy-box", arch=Arch.X86_64))
+    with store._connect() as conn:
+        conn.execute("UPDATE hosts SET state = 'armed' WHERE mac = '02:00:5e:00:53:b1'")
+    loaded = store.get_host("02:00:5e:00:53:b1")
+    assert loaded is not None
+    assert loaded.state == HostState.PXE_ONCE
+
+
+def test_default_image_unknown_mac_auto_enroll_and_seed(tmp_path: Path) -> None:
+    store = BootStore(tmp_path / "awboot.db")
+    art = tmp_path / "artifacts"
+    art.mkdir()
+    (art / "vmlinuz").write_bytes(b"K")
+    (art / "initrd.img").write_bytes(b"I")
+    store.register_image(
+        BootImage(name="awnix-hypr", arch=Arch.X86_64, layer="desktop-hypr", kernel="vmlinuz", initrd="initrd.img")
+    )
+    defaults = {
+        "admin": {"name": "awnix"},
+        "disk": "auto",
+        "wipe": True,
+        "timezone": "America/Los_Angeles",
+        "llm_url": "http://127.0.0.1:10000/v1",
+        "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@example"],
+    }
+    srv = BootHTTPServer(store, art, bind_host="127.0.0.1", port=0, default_image="awnix-hypr", seed_defaults=defaults)
+    port = srv.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # Unknown MAC gets provisioning script on first boot & auto-enrolls as INSTALLING
+        ipxe1 = urllib.request.urlopen(f"{base}/boot/aa:bb:cc:dd:ee:01.ipxe").read().decode()
+        assert f"{base}/artifacts/vmlinuz" in ipxe1
+        assert f"{base}/seed/aa:bb:cc:dd:ee:01.json" in ipxe1
+        enrolled = store.get_host("aa:bb:cc:dd:ee:01")
+        assert enrolled is not None
+        assert enrolled.state == HostState.INSTALLING
+        assert enrolled.hostname == "awnix-ddee01"
+
+        # Second fetch exits to local disk (zero boot-loop)
+        ipxe2 = urllib.request.urlopen(f"{base}/boot/aa:bb:cc:dd:ee:01.ipxe").read().decode()
+        assert "exit 0" in ipxe2
+        assert "vmlinuz" not in ipxe2
+
+        # /seed/default.json and /seed/<mac>.json return generic seed payload
+        seed_def = json.loads(urllib.request.urlopen(f"{base}/seed/default.json").read().decode())
+        assert seed_def["admin"]["name"] == "awnix"
+        assert seed_def["wipe"] is True
+        assert seed_def["timezone"] == "America/Los_Angeles"
+        seed_mac = json.loads(urllib.request.urlopen(f"{base}/seed/aa:bb:cc:dd:ee:02.json").read().decode())
+        assert seed_mac["hostname"] == "awnix-ddee02"
+        assert seed_mac["llm_url"] == "http://127.0.0.1:10000/v1"
+    finally:
+        srv.stop()
+
+
+def test_build_pxe_kickstart_generic_turnkey_oobe() -> None:
+    osbuild_base = "ostreecontainer --url=/run/install/repo/container --transport=oci\n"
+    osbuild_ks = (
+        "%include /run/install/repo/osbuild-base.ks\n"
+        "text\nlang en_US.UTF-8\nkeyboard us\ntimezone Etc/UTC --utc\n"
+        "%pre --interpreter=/usr/bin/python3\nopen('/tmp/awnix-storage.ks','w').close()\n%end\n"
+        "%include /tmp/awnix-storage.ks\n%include /tmp/awnix-user.ks\n"
+    )
+    ks = build_pxe_kickstart(
+        name="awnix-hypr",
+        base_url="http://10.0.0.5:8141",
+        osbuild_base_txt=osbuild_base,
+        osbuild_txt=osbuild_ks,
+        default_user="awnix",
+        unattended=True,
+        timezone="America/Los_Angeles",
+    )
+    assert "systemctl set-default graphical.target" in ks
+    assert "/mnt/sysroot/boot/loader/entries" in ks
+    assert "awnix\\.seed=" in ks
+    assert "[initial_session]" in ks
+    assert "awnix-browser https://aitherium.com/os/" in ks
+    assert "http://127.0.0.1:10000/v1" in ks
+    assert "timezone America/Los_Angeles --utc" in ks
+    assert "wzns" not in ks
+    assert "firefox" not in ks
+    assert "192.168.1.112" not in ks
+    assert "%post --nochroot --log=/tmp/awnix-ack.log" in ks
+    assert "http://10.0.0.5:8141/api/v1/boot/ack" in ks
+    assert "awnix.ack=*" in ks
+    # HTTP seed %pre must come AFTER osbuild.ks's %pre (before %include)
+    assert ks.index("open('/tmp/awnix-storage.ks','w').close()") < ks.index("awnix\\.seed=")
+    assert ks.index("awnix\\.seed=") < ks.index("%include /tmp/awnix-storage.ks")
+
+
+def test_build_pxe_kickstart_hardening_guards() -> None:
+    osbuild_base = "ostreecontainer --url=/run/install/repo/container --transport=oci\n"
+    osbuild_ks = (
+        "%include /run/install/repo/osbuild-base.ks\n"
+        "text\nlang en_US.UTF-8\ntimezone --utc Etc/UTC\n"
+        "%include /tmp/awnix-storage.ks\n%include /tmp/awnix-user.ks\n"
+    )
+    # 1. Pubkey with shell metacharacters is base64-encoded (no raw quote injection)
+    ks_key = build_pxe_kickstart(
+        name="awnix-hypr",
+        base_url="http://10.0.0.5:8141",
+        osbuild_base_txt=osbuild_base,
+        osbuild_txt=osbuild_ks,
+        pubkey='ssh-ed25519 AAAA... "$(touch /tmp/pwn)"',
+        unattended=True,
+    )
+    assert "base64 -d >> /root/.ssh/authorized_keys" in ks_key
+    assert '$(touch /tmp/pwn)' not in ks_key.split("%pre --interpreter=/usr/bin/python3")[0]
+
+    # 2. Never pins UTC when timezone omitted; sets non-UTC fallback + tz-auto
+    assert "timezone America/Los_Angeles --utc" in ks_key
+    assert "timedatectl set-timezone America/Los_Angeles" in ks_key
+
+    # 3. Missing USER/STORAGE guarded with os.path.exists; DEFAULT_TZ validated; no blind clearpart
+    assert "os.path.exists(USER)" in ks_key
+    assert "os.path.exists(STORAGE)" in ks_key
+    assert "if DEFAULT_TZ and '..' not in DEFAULT_TZ" in ks_key
+    assert "clearpart --all --initlabel\n" not in ks_key
+    assert "seed.get('disk')" in ks_key
+
+
+def test_build_pxe_kickstart_rejects_disallowed_parameters() -> None:
+    """build_pxe_kickstart rejects whitespace, quotes, backslash, $, backtick, and control chars."""
+    osbuild_base = "ostreecontainer --url=/run/install/repo/container --transport=oci\n"
+    osbuild_ks = (
+        "%include /run/install/repo/osbuild-base.ks\n"
+        "text\nlang en_US.UTF-8\ntimezone --utc Etc/UTC\n"
+        "%include /tmp/awnix-storage.ks\n%include /tmp/awnix-user.ks\n"
+    )
+    valid_ks = build_pxe_kickstart(
+        name="awnix-hypr",
+        base_url="http://192.168.1.112:8141",
+        osbuild_base_txt=osbuild_base,
+        osbuild_txt=osbuild_ks,
+        oobe_url="https://aitherium.com/os/",
+        llm_url="http://127.0.0.1:10000/v1",
+        ssh_password="awnix",
+    )
+    post_headers = [ln for ln in valid_ks.splitlines() if ln.strip().startswith("%post")]
+    assert post_headers == [
+        "%post --nochroot --log=/tmp/awnix-pxe-nochroot.log",
+        "%post --log=/tmp/awnix-pxe-post.log",
+        "%post --nochroot --log=/tmp/awnix-ack.log",
+    ]
+    # Empty ssh_password disables sshpw cleanly
+    ks_no_pw = build_pxe_kickstart(
+        name="awnix-hypr",
+        base_url="http://192.168.1.112:8141",
+        osbuild_base_txt=osbuild_base,
+        osbuild_txt=osbuild_ks,
+        ssh_password="",
+    )
+    assert "sshpw " not in ks_no_pw
+
+    bad_cases = [
+        {"llm_url": "http://x\n%post\nid"},
+        {"ssh_password": "awnix\n%post\nid"},
+        {"oobe_url": "https://aitherium.com/os/\n%post\nid"},
+        {"name": "awnix\n%post"},
+        {"base_url": "http://x\n%post"},
+        {"llm_url": 'http://x"y'},
+        {"oobe_url": "https://x'y"},
+        {"ssh_password": "a\\b"},
+        {"name": "awnix$id"},
+        {"base_url": "http://x`id`"},
+        {"llm_url": "http://x y"},
+        {"ssh_password": "pw\x00"},
+    ]
+    for overrides in bad_cases:
+        kwargs = {
+            "name": "awnix-hypr",
+            "base_url": "http://192.168.1.112:8141",
+            "osbuild_base_txt": osbuild_base,
+            "osbuild_txt": osbuild_ks,
+            "oobe_url": "https://aitherium.com/os/",
+            "llm_url": "http://127.0.0.1:10000/v1",
+            "ssh_password": "awnix",
+            **overrides,
+        }
+        with pytest.raises(ValueError):
+            build_pxe_kickstart(**kwargs)
+
+
+def test_build_pxe_kickstart_pre_rejects_pubkey_pwhash_and_llm_url_injection(
+    tmp_path: Path,
+) -> None:
+    """%pre seed parser rejects injection in SSH keys/hashes/URLs and trailing-newline users."""
+    import http.server
+    import re
+    import shlex
+    import subprocess
+    import threading
+
+    osbuild_base = "ostreecontainer --url=/run/install/repo/container --transport=oci\n"
+    osbuild_ks = (
+        "%include /run/install/repo/osbuild-base.ks\n"
+        "text\nlang en_US.UTF-8\ntimezone --utc Etc/UTC\n"
+        "%include /tmp/awnix-storage.ks\n%include /tmp/awnix-user.ks\n"
+    )
+    evil_key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest " $(id)\n%post\nid'
+    trailing_bs_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest trailingbs\\"
+    dollar_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest $(id)"
+    backtick_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest `id`"
+    good_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGood alice@awnix"
+    evil_pwhash = "$6$salt$hash\n%post\nid"
+    evil_llm = "http://127.0.0.1:10000/v1\n%post\nid"
+
+    ks = build_pxe_kickstart(
+        name="awnix-hypr",
+        base_url="http://10.0.0.5:8141",
+        osbuild_base_txt=osbuild_base,
+        osbuild_txt=osbuild_ks,
+        pubkey=evil_key,
+        default_user="alice",
+        default_password_hash=evil_pwhash,
+        llm_url="http://127.0.0.1:10000/v1",
+    )
+    post_headers = [ln for ln in ks.splitlines() if ln.strip().startswith("%post")]
+    assert post_headers == [
+        "%post --nochroot --log=/tmp/awnix-pxe-nochroot.log",
+        "%post --log=/tmp/awnix-pxe-post.log",
+        "%post --nochroot --log=/tmp/awnix-ack.log",
+    ]
+    # Extract the http_seed_pre Python body
+    pre_start = ks.index("%pre --interpreter=/usr/bin/python3 --log=/tmp/awnix-pxe-seed.log\n")
+    pre_body_start = ks.index("\n", pre_start) + 1
+    pre_end = ks.index("\n%end\n", pre_body_start)
+    pre_py = ks[pre_body_start:pre_end]
+
+    # Verify USER_RE extracted from %pre rejects trailing newline
+    user_re_match = re.search(r"USER_RE = re\.compile\(r'([^']+)'\)", pre_py)
+    assert user_re_match is not None
+    user_re = re.compile(user_re_match.group(1))
+    assert user_re.match("alice") is not None
+    assert user_re.match("alice\n") is None
+
+    seed_payload = json.dumps({
+        "schema": 1,
+        "admin": {
+            "name": "alice",
+            "ssh_keys": [evil_key, trailing_bs_key, dollar_key, backtick_key, good_key],
+            "password_hash": evil_pwhash,
+        },
+        "llm_url": evil_llm,
+        "timezone": "America/Los_Angeles",
+    }).encode("utf-8")
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(seed_payload)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        user_ks = tmp_path / "awnix-user.ks"
+        storage_ks = tmp_path / "awnix-storage.ks"
+        copy_dir = tmp_path / "seed-copy"
+        cmdline_file = tmp_path / "cmdline"
+        cmdline_file.write_text(
+            f"quiet awnix.seed=http://127.0.0.1:{port}/seed/test.json\n",
+            encoding="utf-8",
+        )
+        patched_py = (
+            pre_py.replace(
+                "STORAGE, USER, COPY = '/tmp/awnix-storage.ks', '/tmp/awnix-user.ks', '/tmp/awnix-seed-copy'",
+                f"STORAGE, USER, COPY = {str(storage_ks)!r}, {str(user_ks)!r}, {str(copy_dir)!r}",
+            )
+            .replace("open('/proc/cmdline')", f"open({str(cmdline_file)!r})")
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", patched_py],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert user_ks.is_file()
+        user_txt = user_ks.read_text(encoding="utf-8")
+        assert "%post" not in user_txt
+        assert "$(id)" not in user_txt
+        assert "trailingbs" not in user_txt
+        assert "`id`" not in user_txt
+        assert good_key in user_txt
+        sshkey_lines = [ln for ln in user_txt.splitlines() if ln.startswith("sshkey ")]
+        assert len(sshkey_lines) == 1
+        for ln in sshkey_lines:
+            parts = shlex.split(ln)
+            assert len(parts) == 3 and parts[2] == good_key
+        assert "user --name=alice --groups=wheel --lock" in user_txt
+        assert not (copy_dir / "llm_url").exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_build_pxe_kickstart_seeds_setup_json_v2() -> None:
+    ks = build_pxe_kickstart(
+        name="awnix-hypr",
+        base_url="http://192.168.1.112:8141",
+        osbuild_base_txt="ostreecontainer --url=/run/install/repo/container --transport=oci\n",
+        osbuild_txt="%include /run/install/repo/osbuild-base.ks\ntext\nlang en_US.UTF-8\n",
+    )
+    assert "/etc/awnix/setup.json" in ks
+    assert '"version": 2' in ks
+    assert "chmod 0644 /etc/awnix/setup.json" in ks
+

@@ -49,6 +49,12 @@ class HostState(str, Enum):
     LOCALBOOT = "localboot"
     FAILED = "failed"
 
+    @classmethod
+    def _missing_(cls, value: object) -> Optional["HostState"]:
+        if isinstance(value, str) and value.strip().lower() == "armed":
+            return cls.PXE_ONCE
+        return None
+
 
 _MAC_RE = re.compile(r"^[0-9a-f]{12}$")
 

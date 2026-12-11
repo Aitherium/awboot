@@ -14,26 +14,39 @@ def render_ipxe(
     *,
     base_url: str,
     allow_unknown: bool = False,
+    default_image: Optional[BootImage] = None,
+    default_mac: str = "",
 ) -> str:
     """Render a deterministic #!ipxe script for a host.
 
     Hosts in localboot/enrolled/failed/installing (or unknown hosts when
-    allow_unknown=False) exit cleanly to local disk so bare-metal machines
-    never get trapped in a PXE boot loop.
+    allow_unknown=False and no default_image is configured) exit cleanly to
+    local disk so bare-metal machines never get trapped in a PXE boot loop.
     """
     base = base_url.rstrip("/")
     if host is None:
-        if not allow_unknown:
+        if default_image is not None and default_mac:
+            short = default_mac.replace(":", "")[-6:]
+            host = HostRecord(
+                mac=default_mac,
+                hostname=f"awnix-{short}",
+                arch=default_image.arch,
+                image_name=default_image.name,
+                state=HostState.PXE_ONCE,
+            )
+            image = default_image
+        else:
+            if not allow_unknown:
+                return (
+                    "#!ipxe\n"
+                    "echo awboot: unknown MAC -- exiting to local disk\n"
+                    "exit 0\n"
+                )
             return (
                 "#!ipxe\n"
-                "echo awboot: unknown MAC -- exiting to local disk\n"
-                "exit 0\n"
+                "echo awboot: unknown MAC -- chainloading discovery\n"
+                f"chain {base}/boot/${{net0/mac}}.ipxe || exit 0\n"
             )
-        return (
-            "#!ipxe\n"
-            "echo awboot: unknown MAC -- chainloading discovery\n"
-            f"chain {base}/boot/${{net0/mac}}.ipxe || exit 0\n"
-        )
 
     if host.state not in (HostState.PXE_ONCE, HostState.STAGED):
         return (
@@ -97,9 +110,13 @@ def render_seed(
     *,
     base_url: str,
     tailscale_auth_key: str = "",
+    seed_defaults: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Render a deterministic, verifiable first-boot awnix-seed.json payload."""
     base = base_url.rstrip("/")
+    defaults = dict(seed_defaults or {})
+    default_keys = list(defaults.get("ssh_keys") or [])
+    merged_keys = list(dict.fromkeys([*host.ssh_authorized_keys, *default_keys]))
     payload: Dict[str, Any] = {
         "schema": 1,
         "generator": "awboot",
@@ -115,7 +132,7 @@ def render_seed(
         },
         "ssh": {
             "permit_root_login": "prohibit-password",
-            "authorized_keys": list(host.ssh_authorized_keys),
+            "authorized_keys": merged_keys,
         },
         "network": {
             "interface_agnostic_nm": True,
@@ -130,6 +147,27 @@ def render_seed(
             "greenboot_ack_url": f"{base}/api/v1/boot/ack",
         },
     }
+    admin_cfg = dict(defaults.get("admin") or {})
+    if admin_cfg.get("name"):
+        admin_entry: Dict[str, Any] = {
+            "name": str(admin_cfg["name"]),
+            "ssh_keys": list(dict.fromkeys([*(admin_cfg.get("ssh_keys") or []), *merged_keys])),
+        }
+        if admin_cfg.get("password_hash"):
+            admin_entry["password_hash"] = str(admin_cfg["password_hash"])
+        if admin_cfg.get("github_user"):
+            admin_entry["github_user"] = str(admin_cfg["github_user"])
+        payload["admin"] = admin_entry
+    if "disk" in defaults:
+        payload["disk"] = str(defaults["disk"])
+    if "wipe" in defaults:
+        payload["wipe"] = bool(defaults["wipe"])
+    if defaults.get("llm_url"):
+        payload["llm_url"] = str(defaults["llm_url"])
+    if defaults.get("timezone"):
+        payload["timezone"] = str(defaults["timezone"])
+    if "turnkey_oobe" in defaults:
+        payload["turnkey_oobe"] = bool(defaults["turnkey_oobe"])
     if tailscale_auth_key:
         payload["tailscale"] = {"auth_key": tailscale_auth_key, "rejoin": True}
     elif host.tailscale_auth_key_ref:
