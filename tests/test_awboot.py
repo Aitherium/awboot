@@ -1,7 +1,6 @@
 """Unit and live protocol integration tests for awboot and AitherBoot."""
 from __future__ import annotations
 
-import hashlib
 import json
 import socket
 import struct
@@ -19,7 +18,6 @@ if str(PKG_ROOT) not in sys.path:
 
 from awboot.cli import build_pxe_kickstart, main as cli_main  # noqa: E402
 from awboot.http_server import BootHTTPServer  # noqa: E402
-from awboot.ipxe import render_ipxe, render_seed  # noqa: E402
 from awboot.models import (  # noqa: E402
     PXE_ARCH_AARCH64_HTTP,
     PXE_ARCH_AARCH64_UEFI,
@@ -299,9 +297,10 @@ def test_cli_end_to_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
 def test_aitherboot_fastapi_service(tmp_path: Path) -> None:
     fastapi_testclient = pytest.importorskip("fastapi.testclient")
     services_mesh = Path(__file__).resolve().parents[3] / "services" / "mesh"
-    if str(services_mesh) not in sys.path:
+    if services_mesh.is_dir() and str(services_mesh) not in sys.path:
         sys.path.insert(0, str(services_mesh))
-    from AitherBoot import create_app
+    aitherboot = pytest.importorskip("AitherBoot")
+    create_app = aitherboot.create_app
 
     app = create_app(state_dir=tmp_path / "boot-svc", public_base_url="http://127.0.0.1:8141", enable_proxydhcp=False, enable_tftp=False)
     client = fastapi_testclient.TestClient(app)
@@ -417,7 +416,7 @@ def test_build_pxe_kickstart_generic_turnkey_oobe() -> None:
     assert "timezone America/Los_Angeles --utc" in ks
     assert "wzns" not in ks
     assert "firefox" not in ks
-    assert "192.168.1.112" not in ks
+    assert "192.0.2.112" not in ks
     assert "%post --nochroot --log=/tmp/awnix-ack.log" in ks
     assert "http://10.0.0.5:8141/api/v1/boot/ack" in ks
     assert "awnix.ack=*" in ks
@@ -467,7 +466,7 @@ def test_build_pxe_kickstart_rejects_disallowed_parameters() -> None:
     )
     valid_ks = build_pxe_kickstart(
         name="awnix-hypr",
-        base_url="http://192.168.1.112:8141",
+        base_url="http://192.0.2.112:8141",
         osbuild_base_txt=osbuild_base,
         osbuild_txt=osbuild_ks,
         oobe_url="https://aitherium.com/os/",
@@ -483,7 +482,7 @@ def test_build_pxe_kickstart_rejects_disallowed_parameters() -> None:
     # Empty ssh_password disables sshpw cleanly
     ks_no_pw = build_pxe_kickstart(
         name="awnix-hypr",
-        base_url="http://192.168.1.112:8141",
+        base_url="http://192.0.2.112:8141",
         osbuild_base_txt=osbuild_base,
         osbuild_txt=osbuild_ks,
         ssh_password="",
@@ -507,7 +506,7 @@ def test_build_pxe_kickstart_rejects_disallowed_parameters() -> None:
     for overrides in bad_cases:
         kwargs = {
             "name": "awnix-hypr",
-            "base_url": "http://192.168.1.112:8141",
+            "base_url": "http://192.0.2.112:8141",
             "osbuild_base_txt": osbuild_base,
             "osbuild_txt": osbuild_ks,
             "oobe_url": "https://aitherium.com/os/",
@@ -643,7 +642,7 @@ def test_build_pxe_kickstart_pre_rejects_pubkey_pwhash_and_llm_url_injection(
 def test_build_pxe_kickstart_seeds_setup_json_v2() -> None:
     ks = build_pxe_kickstart(
         name="awnix-hypr",
-        base_url="http://192.168.1.112:8141",
+        base_url="http://192.0.2.112:8141",
         osbuild_base_txt="ostreecontainer --url=/run/install/repo/container --transport=oci\n",
         osbuild_txt="%include /run/install/repo/osbuild-base.ks\ntext\nlang en_US.UTF-8\n",
     )

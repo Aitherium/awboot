@@ -1034,7 +1034,7 @@ def build_parser() -> argparse.ArgumentParser:
     pii.add_argument("--name", required=True, help="Image name (e.g. awnix-hypr, awnix-ai)")
     pii.add_argument("--arch", default="x86_64", choices=["x86_64", "aarch64"])
     pii.add_argument("--layer", default="awnix")
-    pii.add_argument("--http-url", required=True, help="Public awboot HTTP base URL (e.g. http://192.168.1.112:8141)")
+    pii.add_argument("--http-url", required=True, help="Public awboot HTTP base URL (e.g. http://192.0.2.10:8141)")
     pii.add_argument("--artifacts-dir")
     pii.add_argument("--ssh-pubkey", default="~/.ssh/authorized_keys", help="SSH pubkey file injected into installer RAM disk")
     pii.add_argument("--ssh-password", default="awnix", help="Ephemeral installer root password for inst.sshd")

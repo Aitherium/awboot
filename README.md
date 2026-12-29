@@ -17,7 +17,7 @@ Instead of trusting a USB stick and hoping a bare-metal machine comes back onto 
 ## Quick start
 
 ```bash
-pip install -e AitherOS/packages/awboot
+pip install awboot
 
 # 1. Register an aarch64 awnix-hypr-gpu image
 awboot image register awnix-hypr-gpu-arm64 \

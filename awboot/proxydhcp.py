@@ -9,7 +9,7 @@ import logging
 import socket
 import struct
 import threading
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional
 
 from .models import (
     ARCH_BY_PXE_CODE,

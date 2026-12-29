@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=45", "wheel"]
+requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,11 +8,25 @@ version = "0.1.0"
 description = "Verifiable PXE, iPXE, UEFI HTTP Boot, and in-place bootc bare-metal provisioning for x86_64 and aarch64 fleets."
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{name = "Aither World", email = "dev@aitherium.com"}]
-license = {text = "MIT"}
+authors = [{ name = "Aitherium", email = "dev@aitherium.com" }]
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
 
 [project.scripts]
 awboot = "awboot.cli:main"
 
-[tool.setuptools.packages]
-find = {}
+[project.urls]
+Homepage = "https://github.com/Aitherium/awboot"
+Documentation = "https://aitherium.github.io/awboot/"
+Repository = "https://github.com/Aitherium/awboot.git"
+Issues = "https://github.com/Aitherium/awboot/issues"
+
+[tool.setuptools]
+packages = ["awboot"]
+license-files = ["LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

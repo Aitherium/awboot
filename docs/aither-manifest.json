@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1",
+  "name": "awboot",
+  "description": "Verifiable PXE, iPXE, UEFI HTTP Boot, and in-place bootc bare-metal provisioning for x86_64 and aarch64 fleets.",
+  "url": "https://aitherium.github.io/awboot/",
+  "repository": "https://github.com/Aitherium/awboot",
+  "kind": "tool",
+  "status": "public",
+  "adopt": "Enroll one machine by MAC, arm pxe-once or run an in-place bootc preflight, and watch greenboot flip the host back to localboot automatically after first healthy boot.",
+  "pairs_with": [
+    "awnix",
+    "awnet",
+    "awseal",
+    "awshare",
+    "awsettings"
+  ],
+  "includes": []
+}

@@ -4,12 +4,12 @@ from __future__ import annotations
 import shlex
 import subprocess
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 
 @dataclass
 class ReimageSpec:
-    ssh_target: str  # e.g. user@100.64.0.38
+    ssh_target: str  # e.g. user@100.64.0.10
     image: str  # e.g. localhost/awnix-hypr-gpu:arm64
     confirm_serial: str = ""
     ssh_key: str = ""
