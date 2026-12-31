@@ -740,3 +740,71 @@ def test_proxydhcp_empty_opt53_and_long_bootfile() -> None:
             bootfile="a" * 260,
         )
 
+
+def test_reimage_script_syntax_and_nmconnection_quoting_with_spaces_and_quotes(tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    # Zero SyntaxWarning on fresh import
+    warn_proc = subprocess.run(
+        [sys.executable, "-W", "error::SyntaxWarning", "-c", "import awboot.reimage"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert warn_proc.returncode == 0, warn_proc.stderr
+
+    script = build_remote_reimage_script(
+        ReimageSpec(ssh_target="ops@100.64.0.10", image="localhost/awnix:latest", dry_run=False)
+    )
+    # Entire rendered bash script must parse cleanly with bash -n
+    bash_check = subprocess.run(
+        ["bash", "-n"], input=script, capture_output=True, text=True, check=False
+    )
+    assert bash_check.returncode == 0, bash_check.stderr
+
+    # Execute the exact rendered nmconnection sh -c line on a filename with spaces AND a single quote
+    grep_lines = [ln.strip() for ln in script.splitlines() if "grep -v '^interface-name='" in ln]
+    assert len(grep_lines) == 1
+    assert r'\"\$1\"' in grep_lines[0] and r'\"\$2\"' in grep_lines[0]
+
+    src_dir = tmp_path / "src"
+    deploy_dir = tmp_path / "deploy"
+    (deploy_dir / "etc" / "NetworkManager" / "system-connections").mkdir(parents=True)
+    (deploy_dir / "etc" / "ssh" / "sshd_config.d").mkdir(parents=True)
+    src_dir.mkdir()
+    nm_name = "Bob's Wired connection 1.nmconnection"
+    src_file = src_dir / nm_name
+    src_file.write_text("[connection]\nid=Wired\ninterface-name=eth0\ntype=ethernet\n", encoding="utf-8")
+
+    cmd_grep = grep_lines[0].removeprefix("sudo -n ")
+    run_grep = subprocess.run(
+        ["bash", "-c", cmd_grep],
+        env={"PATH": os.environ.get("PATH", ""), "src": str(src_file), "base": nm_name, "DEPLOY": str(deploy_dir)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run_grep.returncode == 0, run_grep.stderr
+    dst_file = deploy_dir / "etc" / "NetworkManager" / "system-connections" / nm_name
+    assert dst_file.is_file()
+    out_txt = dst_file.read_text(encoding="utf-8")
+    assert "interface-name=" not in out_txt
+    assert "type=ethernet" in out_txt
+    assert (dst_file.stat().st_mode & 0o777) == 0o600
+
+    # Execute the exact rendered sshd_config printf line and verify two clean lines
+    ssh_lines = [ln.strip() for ln in script.splitlines() if "99-awboot-ssh.conf" in ln and "printf" in ln]
+    assert len(ssh_lines) == 1
+    cmd_ssh = ssh_lines[0].removeprefix("sudo -n ")
+    run_ssh = subprocess.run(
+        ["bash", "-c", cmd_ssh],
+        env={"PATH": os.environ.get("PATH", ""), "DEPLOY": str(deploy_dir)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run_ssh.returncode == 0, run_ssh.stderr
+    ssh_conf = (deploy_dir / "etc" / "ssh" / "sshd_config.d" / "99-awboot-ssh.conf").read_text(encoding="utf-8")
+    assert ssh_conf == "PermitRootLogin prohibit-password\nPubkeyAuthentication yes\n"
+

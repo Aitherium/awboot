@@ -91,7 +91,7 @@ sudo -n mkdir -p "$DEPLOY/etc/NetworkManager/system-connections" "$DEPLOY/etc/ss
 for src in /etc/NetworkManager/system-connections/*.nmconnection /run/NetworkManager/system-connections/netplan-NM-*.nmconnection; do
   [ -f "$src" ] || continue
   base=$(basename "$src")
-  sudo -n sh -c "grep -v '^interface-name=' \"\$1\" > \"\$2\" && chmod 600 \"\$2\"" _ "$src" "$DEPLOY/etc/NetworkManager/system-connections/$base"
+  sudo -n sh -c "grep -v '^interface-name=' \\"\\$1\\" > \\"\\$2\\" && chmod 600 \\"\\$2\\"" _ "$src" "$DEPLOY/etc/NetworkManager/system-connections/$base"
 done
 
 if sudo -n test -d /var/lib/tailscale; then
@@ -102,7 +102,7 @@ if [ -f "$SSH_KEYS_SRC" ]; then
   sudo -n chmod 700 "$VAR/roothome/.ssh"
   sudo -n chmod 600 "$VAR/roothome/.ssh/authorized_keys"
 fi
-sudo -n sh -c 'printf "PermitRootLogin prohibit-password\nPubkeyAuthentication yes\n" > "$1"' _ "$DEPLOY/etc/ssh/sshd_config.d/99-awboot-ssh.conf"
+sudo -n sh -c 'printf "PermitRootLogin prohibit-password\\nPubkeyAuthentication yes\\n" > "$1"' _ "$DEPLOY/etc/ssh/sshd_config.d/99-awboot-ssh.conf"
 sudo -n chown -R 0:0 "$DEPLOY/etc/NetworkManager/system-connections" "$DEPLOY/etc/ssh/sshd_config.d/99-awboot-ssh.conf" "$VAR/lib/tailscale" "$VAR/roothome/.ssh"
 
 # First-boot SELinux relabel unit so copied NM/Tailscale/SSH trees work under SELinux enforcing
