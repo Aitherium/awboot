@@ -1,7 +1,10 @@
-"""awboot CLI — manage PXE/iPXE/HTTP Boot hosts, verified images, servers, and remote bootc reimages."""
+"""awboot CLI — manage PXE/iPXE/HTTP Boot hosts, verified images, servers,
+and remote bootc reimages.
+"""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import signal
@@ -69,7 +72,9 @@ def cmd_host_list(args: argparse.Namespace) -> int:
 
 def cmd_host_pxe_once(args: argparse.Namespace) -> int:
     store = _store_for(args)
-    updated = store.set_host_state(args.mac, HostState.PXE_ONCE, image_name=args.image, reason="cli pxe-once")
+    updated = store.set_host_state(
+        args.mac, HostState.PXE_ONCE, image_name=args.image, reason="cli pxe-once"
+    )
     _print(updated.to_dict(), args.json)
     return 0
 
@@ -251,7 +256,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
             autoexec.write_text(
                 "#!ipxe\n"
                 "dhcp\n"
-                f"chain {http_srv.base_url}/boot/${{net0/mac}}.ipxe || chain {http_srv.base_url}/boot/${{mac}}.ipxe\n",
+                f"chain {http_srv.base_url}/boot/${{net0/mac}}.ipxe || "
+                f"chain {http_srv.base_url}/boot/${{mac}}.ipxe\n",
                 encoding="utf-8",
             )
         tftp_srv = TFTPServer(
@@ -351,37 +357,45 @@ def cmd_usb_write(args: argparse.Namespace) -> int:
     seed_block = ""
     if seed_win:
         seed_esc = seed_win.replace("'", "''")
-        seed_block = f"""
+        seed_block = (
+            f"""
     Write-Host "Appending 16 MB FAT32 AWNIX_SEED partition from {seed_esc}..." -ForegroundColor Cyan
     $sp = New-Partition -DiskNumber $diskNum -Size 16MB -AssignDriveLetter
-    Format-Volume -Partition $sp -FileSystem FAT32 -NewFileSystemLabel "AWNIX_SEED" -Confirm:$false | Out-Null
+    Format-Volume -Partition $sp -FileSystem FAT32 -NewFileSystemLabel "AWNIX_SEED" """
+            f"""-Confirm:$false | Out-Null
     $dstSeed = "$($sp.DriveLetter):\\"
     if (Test-Path '{seed_esc}' -PathType Container) {{
         Copy-Item (Join-Path '{seed_esc}' '*') -Destination $dstSeed -Force
     }} else {{
         Copy-Item '{seed_esc}' -Destination (Join-Path $dstSeed 'awnix-seed.json') -Force
     }}
-    Write-Host "AWNIX_SEED partition ready on $($sp.DriveLetter): (single-stick zero-touch install!)" -ForegroundColor Green
+    Write-Host "AWNIX_SEED partition ready on $($sp.DriveLetter): """
+            """(single-stick zero-touch install!)" -ForegroundColor Green
 """
+        )
 
-    ps_body = f"""
+    ps_body = (
+        f"""
 $ErrorActionPreference = 'Stop'
 $diskNum = {int(args.disk)}
 $isoPath = '{iso_win.replace("'", "''")}'
 $d = Get-Disk -Number $diskNum
 if ($d.BusType -ne 'USB') {{
-    Write-Host "REFUSED: Disk $diskNum ($($d.FriendlyName)) has BusType=$($d.BusType), NOT USB!" -ForegroundColor Red
+    Write-Host "REFUSED: Disk $diskNum ($($d.FriendlyName)) """
+        """has BusType=$($d.BusType), NOT USB!" -ForegroundColor Red
     Read-Host "Press Enter to close"
     exit 2
-}}
-if (-not (Test-Path $isoPath)) {{
+}
+if (-not (Test-Path $isoPath)) {
     Write-Host "ISO not found: $isoPath" -ForegroundColor Red
     Read-Host "Press Enter to close"
     exit 1
-}}
+}
 $size = (Get-Item $isoPath).Length
-Write-Host "Flashing $isoPath ($([math]::Round($size/1GB,2)) GB) -> Disk $diskNum ($($d.FriendlyName), USB)..." -ForegroundColor Cyan
-Get-Partition -DiskNumber $diskNum -ErrorAction SilentlyContinue | Remove-Partition -Confirm:$false -ErrorAction SilentlyContinue
+Write-Host "Flashing $isoPath ($([math]::Round($size/1GB,2)) GB) -> """
+        """Disk $diskNum ($($d.FriendlyName), USB)..." -ForegroundColor Cyan
+Get-Partition -DiskNumber $diskNum -ErrorAction SilentlyContinue """
+        """| Remove-Partition -Confirm:$false -ErrorAction SilentlyContinue
 Clear-Disk -Number $diskNum -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue
 Set-Disk -Number $diskNum -IsOffline $false -IsReadOnly $false -ErrorAction SilentlyContinue
 $raw = "\\\\.\\PhysicalDrive$diskNum"
@@ -390,38 +404,42 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
-public static class RawDisk {{
+public static class RawDisk {
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     public static extern SafeFileHandle CreateFile(
         string lpFileName, uint dwDesiredAccess, uint dwShareMode,
         IntPtr lpSecurityAttributes, uint dwCreationDisposition,
         uint dwFlagsAndAttributes, IntPtr hTemplateFile);
-    public static FileStream OpenWrite(string path) {{
-        SafeFileHandle h = CreateFile(path, 0xC0000000u, 0x00000003u, IntPtr.Zero, 3u, 0x80000000u, IntPtr.Zero);
-        if (h.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    public static FileStream OpenWrite(string path) {
+        SafeFileHandle h = CreateFile(path, 0xC0000000u, 0x00000003u, """
+        """IntPtr.Zero, 3u, 0x80000000u, IntPtr.Zero);
+        if (h.IsInvalid) throw new System.ComponentModel.Win32Exception("""
+        """Marshal.GetLastWin32Error());
         return new FileStream(h, FileAccess.ReadWrite, 4 * 1024 * 1024, false);
-    }}
-}}
+    }
+}
 "@
 $src = [System.IO.File]::OpenRead($isoPath)
 $dst = [RawDisk]::OpenWrite($raw)
 $buf = New-Object byte[] (4 * 1024 * 1024)
 $written = [int64]0
 $lastPct = -1
-try {{
-    while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {{
-        $pad = if (($n % 512) -eq 0) {{ $n }} else {{ $n + (512 - ($n % 512)) }}
-        if ($pad -gt $n) {{ [Array]::Clear($buf, $n, $pad - $n) }}
+try {
+    while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {
+        $pad = if (($n % 512) -eq 0) { $n } else { $n + (512 - ($n % 512)) }
+        if ($pad -gt $n) { [Array]::Clear($buf, $n, $pad - $n) }
         $dst.Write($buf, 0, $pad)
         $written += $n
         $pct = [int](($written * 100) / $size)
-        if ($pct -ne $lastPct -and ($pct % 5) -eq 0) {{
-            Write-Host ("  " + $pct + "% (" + [math]::Round($written/1MB,0) + " MB / " + [math]::Round($size/1MB,0) + " MB)")
+        if ($pct -ne $lastPct -and ($pct % 5) -eq 0) {
+            Write-Host ("  " + $pct + "% (" + [math]::Round($written/1MB,0) """
+        """+ " MB / " + [math]::Round($size/1MB,0) + " MB)")
             $lastPct = $pct
-        }}
-    }}
+        }
+    }
     $dst.Flush()
-    Write-Host "DONE! Flashed $([math]::Round($written/1GB,2)) GB to Disk $diskNum. Safe to eject and boot Framework laptops!" -ForegroundColor Green
+    Write-Host "DONE! Flashed $([math]::Round($written/1GB,2)) GB to Disk $diskNum. """
+        f"""Safe to eject and boot Framework laptops!" -ForegroundColor Green
 }} finally {{
     $src.Close()
     $dst.Close()
@@ -430,16 +448,26 @@ try {{
 {seed_block}
 Read-Host "Press Enter to close"
 """
+    )
     enc = base64.b64encode(ps_body.encode("utf-16le")).decode("ascii")
     ps_exe = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
     if not os.path.exists(ps_exe):
         ps_exe = "powershell.exe"
     cmd = [
         ps_exe, "-NoProfile", "-Command",
-        f"Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoProfile','-EncodedCommand','{enc}'"
+        "Start-Process powershell.exe -Verb RunAs "
+        f"-ArgumentList '-NoProfile','-EncodedCommand','{enc}'",
     ]
     subprocess.run(cmd, stdin=subprocess.DEVNULL, check=True)
-    _print({"launched": True, "iso": iso_win, "disk": args.disk, "note": "Approve the Windows UAC prompt to flash."}, args.json)
+    _print(
+        {
+            "launched": True,
+            "iso": iso_win,
+            "disk": args.disk,
+            "note": "Approve the Windows UAC prompt to flash.",
+        },
+        args.json,
+    )
     return 0
 
 
@@ -455,9 +483,20 @@ def cmd_host_logs(args: argparse.Namespace) -> int:
     lines = latest.read_text(encoding="utf-8", errors="replace").splitlines()
     tail = "\n".join(lines[-args.tail :])
     if args.json:
-        _print({"mac": mac, "files": [f.name for f in files], "latest_file": latest.name, "tail": tail}, True)
+        _print(
+            {
+                "mac": mac,
+                "files": [f.name for f in files],
+                "latest_file": latest.name,
+                "tail": tail,
+            },
+            True,
+        )
     else:
-        print(f"=== {latest.name} ({len(lines)} lines, showing last {min(len(lines), args.tail)}) ===")
+        print(
+            f"=== {latest.name} ({len(lines)} lines, "
+            f"showing last {min(len(lines), args.tail)}) ==="
+        )
         print(tail)
     return 0
 
@@ -503,25 +542,38 @@ def build_pxe_kickstart(
     _validate_ks_token("ssh_password", ssh_password, allow_empty=True)
 
     base = base_url.rstrip("/")
-    base_txt = osbuild_base_txt.replace("/run/install/repo/container", "/tmp/awnix-container").replace("\r\n", "\n")
+    base_txt = (
+        osbuild_base_txt.replace("/run/install/repo/container", "/tmp/awnix-container")
+        .replace("\r\n", "\n")
+    )
     body = (
         osbuild_txt.replace("%include /run/install/repo/osbuild-base.ks\n", "")
         .replace("%include /run/install/repo/osbuild-base.ks\r\n", "")
         .replace("\r\n", "\n")
     )
-    if timezone and ".." not in timezone and _re.match(r"^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+){0,2}$", timezone):
+    if (
+        timezone
+        and ".." not in timezone
+        and _re.match(r"^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+){0,2}$", timezone)
+    ):
         if _re.search(r"(?m)^timezone\s+", body):
             body = _re.sub(r"(?m)^timezone\s+.*$", f"timezone {timezone} --utc", body)
         else:
             body = f"timezone {timezone} --utc\n" + body
     else:
-        body = _re.sub(r"(?m)^timezone\s+(?:--utc\s+)?(?:UTC|Etc/UTC)\s*$", "timezone America/Los_Angeles --utc", body)
+        body = _re.sub(
+            r"(?m)^timezone\s+(?:--utc\s+)?(?:UTC|Etc/UTC)\s*$",
+            "timezone America/Los_Angeles --utc",
+            body,
+        )
 
     ssh_pw_line = f"sshpw --username=root --plaintext {ssh_password}\n" if ssh_password else ""
     if pubkey:
         b64_key = _b64.b64encode((pubkey.rstrip("\r\n") + "\n").encode("utf-8")).decode("ascii")
         key_inject = (
-            f"mkdir -p /root/.ssh && chmod 700 /root/.ssh && printf '%s' '{b64_key}' | base64 -d >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys\n"
+            "mkdir -p /root/.ssh && chmod 700 /root/.ssh "
+            f"&& printf '%s' '{b64_key}' | base64 -d >> /root/.ssh/authorized_keys "
+            "&& chmod 600 /root/.ssh/authorized_keys\n"
         )
     else:
         key_inject = ""
@@ -533,17 +585,22 @@ def build_pxe_kickstart(
             "(set -o pipefail) 2>/dev/null && set -o pipefail\n"
             f"{key_inject}"
             "mkdir -p /tmp/awnix-container\n"
-            f'echo "awboot: streaming {name} OCI container from {base}..." > /dev/console 2>/dev/null || true\n'
+            f'echo "awboot: streaming {name} OCI container from {base}..." '
+            "> /dev/console 2>/dev/null || true\n"
             "for attempt in 1 2 3; do\n"
             "  rm -rf /tmp/awnix-container/*\n"
-            f"  if curl --retry 5 --retry-delay 2 --retry-all-errors -fSL {base}/artifacts/{name}/container.tar | tar -xf - -C /tmp/awnix-container; then\n"
+            "  if curl --retry 5 --retry-delay 2 --retry-all-errors -fSL "
+            f"{base}/artifacts/{name}/container.tar "
+            "| tar -xf - -C /tmp/awnix-container; then\n"
             "    break\n"
             "  fi\n"
             '  [ "$attempt" -eq 3 ] && exit 1\n'
-            '  echo "awboot: container stream interrupted (attempt $attempt/3), retrying in 3s..." > /dev/console 2>/dev/null || true\n'
+            '  echo "awboot: container stream interrupted (attempt $attempt/3), '
+            'retrying in 3s..." > /dev/console 2>/dev/null || true\n'
             "  sleep 3\n"
             "done\n"
-            'echo "awboot: container ready in /tmp/awnix-container" > /dev/console 2>/dev/null || true\n'
+            'echo "awboot: container ready in /tmp/awnix-container" '
+            "> /dev/console 2>/dev/null || true\n"
             "%end\n\n"
         )
     elif key_inject:
@@ -562,7 +619,8 @@ def build_pxe_kickstart(
     http_seed_pre = (
         "%pre --interpreter=/usr/bin/python3 --log=/tmp/awnix-pxe-seed.log\n"
         "import json, os, re, subprocess, urllib.request\n"
-        "STORAGE, USER, COPY = '/tmp/awnix-storage.ks', '/tmp/awnix-user.ks', '/tmp/awnix-seed-copy'\n"
+        "STORAGE, USER, COPY = '/tmp/awnix-storage.ks', "
+        "'/tmp/awnix-user.ks', '/tmp/awnix-seed-copy'\n"
         "DEFAULT_USER = " + def_user_lit + "\n"
         "DEFAULT_PW_HASH = " + def_pwhash_lit + "\n"
         "DEFAULT_PUBKEY = " + def_pubkey_lit + "\n"
@@ -570,7 +628,8 @@ def build_pxe_kickstart(
         "DEFAULT_TZ = " + tz_lit + "\n"
         "DEFAULT_LLM = " + llm_lit + "\n"
         "USER_RE = re.compile(r'^[a-z_][a-z0-9_-]{0,31}\\Z')\n"
-        "KEY_RE = re.compile(r'^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+(?: [^\\r\\n\"\\\\$`\\x00-\\x1f\\x7f]*)?\\Z')\n"
+        "KEY_RE = re.compile(r'^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|"
+        "sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+(?: [^\\r\\n\"\\\\$`\\x00-\\x1f\\x7f]*)?\\Z')\n"
         "def safe_line_token(val):\n"
         "    if not isinstance(val, str) or not val:\n"
         "        return ''\n"
@@ -579,7 +638,8 @@ def build_pxe_kickstart(
         "    return val\n"
         "def sh(argv):\n"
         "    try:\n"
-        "        return subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout.strip()\n"
+        "        return subprocess.run("
+        "argv, capture_output=True, text=True, timeout=30).stdout.strip()\n"
         "    except Exception:\n"
         "        return ''\n"
         "seed = None\n"
@@ -605,9 +665,12 @@ def build_pxe_kickstart(
         "    adm = seed.get('admin') or {}\n"
         "    aname = str(adm.get('name') or DEFAULT_USER or '')\n"
         "    if USER_RE.match(aname) and aname != 'root':\n"
-        "        keys = [k.strip() for k in (adm.get('ssh_keys') or []) if isinstance(k, str) and not any(ord(c) < 32 or ord(c) == 127 for c in k.strip()) and KEY_RE.match(k.strip())]\n"
+        "        keys = [k.strip() for k in (adm.get('ssh_keys') or []) "
+        "if isinstance(k, str) and not any(ord(c) < 32 or ord(c) == 127 "
+        "for c in k.strip()) and KEY_RE.match(k.strip())]\n"
         "        dpk = DEFAULT_PUBKEY.strip() if isinstance(DEFAULT_PUBKEY, str) else ''\n"
-        "        if dpk and not any(ord(c) < 32 or ord(c) == 127 for c in dpk) and KEY_RE.match(dpk) and dpk not in keys:\n"
+        "        if dpk and not any(ord(c) < 32 or ord(c) == 127 for c in dpk) "
+        "and KEY_RE.match(dpk) and dpk not in keys:\n"
         "            keys.append(dpk)\n"
         "        raw_ph = adm.get('password_hash')\n"
         "        ph = safe_line_token(raw_ph if raw_ph is not None else DEFAULT_PW_HASH)\n"
@@ -617,8 +680,12 @@ def build_pxe_kickstart(
         "        open(USER, 'w').write('\\n'.join(lines) + '\\n')\n"
         "        open(COPY + '/admin', 'w').write(aname)\n"
         "    if seed.get('wipe') is True or UNATTENDED:\n"
-        "        rows = json.loads(sh(['lsblk', '-J', '-d', '-o', 'NAME,TYPE,RM,TRAN,RO']) or '{\"blockdevices\": []}')\n"
-        "        cands = [r['name'] for r in rows.get('blockdevices', []) if r.get('type') == 'disk' and not r.get('rm') and not r.get('ro') and (r.get('tran') or '') != 'usb' and not r['name'].startswith(('loop', 'sr', 'zram', 'ram'))]\n"
+        "        rows = json.loads("
+        "sh(['lsblk', '-J', '-d', '-o', 'NAME,TYPE,RM,TRAN,RO']) or '{\"blockdevices\": []}')\n"
+        "        cands = [r['name'] for r in rows.get('blockdevices', []) "
+        "if r.get('type') == 'disk' and not r.get('rm') and not r.get('ro') "
+        "and (r.get('tran') or '') != 'usb' "
+        "and not r['name'].startswith(('loop', 'sr', 'zram', 'ram'))]\n"
         "        req_disk = str(seed.get('disk') or '').strip()\n"
         "        if req_disk.startswith('/dev/'):\n"
         "            req_disk = req_disk[5:]\n"
@@ -627,54 +694,77 @@ def build_pxe_kickstart(
         "            if re.match(r'^[A-Za-z0-9_.-]+$', req_disk) and req_disk in cands:\n"
         "                target_disk = req_disk\n"
         "            else:\n"
-        "                print('awboot-pre: requested disk %r not in candidates %s; refusing wipe' % (req_disk, cands))\n"
+        "                print('awboot-pre: requested disk %r not in candidates %s; "
+        "refusing wipe' % (req_disk, cands))\n"
         "        elif len(cands) == 1:\n"
         "            target_disk = cands[0]\n"
         "        else:\n"
-        "            print('awboot-pre: refusing unattended clearpart with %d candidate disks: %s' % (len(cands), cands))\n"
+        "            print('awboot-pre: refusing unattended clearpart with %d "
+        "candidate disks: %s' % (len(cands), cands))\n"
         "        if target_disk:\n"
-        "            open(STORAGE, 'w').write(f'ignoredisk --only-use={target_disk}\\nclearpart --all --initlabel --disklabel=gpt --drives={target_disk}\\nreqpart --add-boot\\npart / --grow --fstype=xfs --ondisk={target_disk}\\n')\n"
+        "            open(STORAGE, 'w').write("
+        "f'ignoredisk --only-use={target_disk}\\n"
+        "clearpart --all --initlabel --disklabel=gpt --drives={target_disk}\\n"
+        "reqpart --add-boot\\npart / --grow --fstype=xfs --ondisk={target_disk}\\n')\n"
         "            open(COPY + '/disk', 'w').write('/dev/' + target_disk)\n"
         "    tz = str(seed.get('timezone') or DEFAULT_TZ or '').strip()\n"
-        "    if tz and '..' not in tz and re.match(r'^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+){0,2}$', tz):\n"
+        "    if tz and '..' not in tz and "
+        "re.match(r'^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+){0,2}$', tz):\n"
         "        open(COPY + '/timezone', 'w').write(tz)\n"
         "    raw_llm = seed.get('llm_url')\n"
         "    llm = safe_line_token(raw_llm if raw_llm is not None else DEFAULT_LLM)\n"
         "    if llm:\n"
         "        open(COPY + '/llm_url', 'w').write(llm)\n"
-        "elif not os.path.exists(COPY + '/awnix-seed.json') and (UNATTENDED or DEFAULT_USER or DEFAULT_TZ):\n"
+        "elif not os.path.exists(COPY + '/awnix-seed.json') "
+        "and (UNATTENDED or DEFAULT_USER or DEFAULT_TZ):\n"
         "    os.makedirs(COPY, exist_ok=True)\n"
-        "    if DEFAULT_USER and USER_RE.match(DEFAULT_USER) and DEFAULT_USER != 'root' and (not os.path.exists(USER) or os.path.getsize(USER) == 0):\n"
+        "    if DEFAULT_USER and USER_RE.match(DEFAULT_USER) and DEFAULT_USER != 'root' "
+        "and (not os.path.exists(USER) or os.path.getsize(USER) == 0):\n"
         "        dph = safe_line_token(DEFAULT_PW_HASH)\n"
         "        cred = ('--iscrypted --password=%s' % dph) if dph.startswith('$') else '--lock'\n"
-        "        lines = ['rootpw --lock', 'user --name=%s --groups=wheel %s' % (DEFAULT_USER, cred)]\n"
+        "        lines = ['rootpw --lock', "
+        "'user --name=%s --groups=wheel %s' % (DEFAULT_USER, cred)]\n"
         "        dpk = DEFAULT_PUBKEY.strip() if isinstance(DEFAULT_PUBKEY, str) else ''\n"
-        "        if dpk and not any(ord(c) < 32 or ord(c) == 127 for c in dpk) and KEY_RE.match(dpk):\n"
+        "        if dpk and not any(ord(c) < 32 or ord(c) == 127 for c in dpk) "
+        "and KEY_RE.match(dpk):\n"
         "            lines.append('sshkey --username=%s \"%s\"' % (DEFAULT_USER, dpk))\n"
         "        open(USER, 'w').write('\\n'.join(lines) + '\\n')\n"
         "        open(COPY + '/admin', 'w').write(DEFAULT_USER)\n"
         "    if UNATTENDED and (not os.path.exists(STORAGE) or os.path.getsize(STORAGE) == 0):\n"
-        "        rows = json.loads(sh(['lsblk', '-J', '-d', '-o', 'NAME,TYPE,RM,TRAN,RO']) or '{\"blockdevices\": []}')\n"
-        "        cands = [r['name'] for r in rows.get('blockdevices', []) if r.get('type') == 'disk' and not r.get('rm') and not r.get('ro') and (r.get('tran') or '') != 'usb' and not r['name'].startswith(('loop', 'sr', 'zram', 'ram'))]\n"
+        "        rows = json.loads("
+        "sh(['lsblk', '-J', '-d', '-o', 'NAME,TYPE,RM,TRAN,RO']) or '{\"blockdevices\": []}')\n"
+        "        cands = [r['name'] for r in rows.get('blockdevices', []) "
+        "if r.get('type') == 'disk' and not r.get('rm') and not r.get('ro') "
+        "and (r.get('tran') or '') != 'usb' "
+        "and not r['name'].startswith(('loop', 'sr', 'zram', 'ram'))]\n"
         "        if len(cands) == 1:\n"
         "            t = cands[0]\n"
-        "            open(STORAGE, 'w').write(f'ignoredisk --only-use={t}\\nclearpart --all --initlabel --disklabel=gpt --drives={t}\\nreqpart --add-boot\\npart / --grow --fstype=xfs --ondisk={t}\\n')\n"
+        "            open(STORAGE, 'w').write("
+        "f'ignoredisk --only-use={t}\\nclearpart --all --initlabel --disklabel=gpt --drives={t}\\n"
+        "reqpart --add-boot\\npart / --grow --fstype=xfs --ondisk={t}\\n')\n"
         "            open(COPY + '/disk', 'w').write('/dev/' + t)\n"
         "        else:\n"
-        "            print('awboot-pre: refusing unattended clearpart with %d candidate disks: %s' % (len(cands), cands))\n"
-        "    if DEFAULT_TZ and '..' not in DEFAULT_TZ and re.match(r'^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+){0,2}$', DEFAULT_TZ):\n"
+        "            print('awboot-pre: refusing unattended clearpart with %d "
+        "candidate disks: %s' % (len(cands), cands))\n"
+        "    if DEFAULT_TZ and '..' not in DEFAULT_TZ and "
+        "re.match(r'^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+){0,2}$', DEFAULT_TZ):\n"
         "        open(COPY + '/timezone', 'w').write(DEFAULT_TZ)\n"
         "%end\n\n"
     )
     if "%include /tmp/awnix-storage.ks" in body:
-        body = body.replace("%include /tmp/awnix-storage.ks", http_seed_pre + "%include /tmp/awnix-storage.ks", 1)
+        body = body.replace(
+            "%include /tmp/awnix-storage.ks",
+            http_seed_pre + "%include /tmp/awnix-storage.ks",
+            1,
+        )
     else:
         body = http_seed_pre + body
 
     nochroot_block = (
         "\n%post --nochroot --log=/tmp/awnix-pxe-nochroot.log\n"
         f"# Remove installer-only nomodeset from bootc/ostree loader entries for {name}\n"
-        "for d in /mnt/sysroot/boot/loader/entries /mnt/sysimage/boot/loader/entries /boot/loader/entries; do\n"
+        "for d in /mnt/sysroot/boot/loader/entries /mnt/sysimage/boot/loader/entries "
+        "/boot/loader/entries; do\n"
         '  if [ -d "$d" ]; then\n'
         '    for f in "$d"/*.conf; do\n'
         '      [ -f "$f" ] && sed -i "s/ nomodeset//g; s/nomodeset //g" "$f" || true\n'
@@ -689,7 +779,8 @@ def build_pxe_kickstart(
         '[ -n "$ETC" ] || ETC=/mnt/sysroot/etc\n'
         "C=/tmp/awnix-seed-copy\n"
         'TZ="$(cat $C/timezone 2>/dev/null || true)"\n'
-        'if [ -n "$TZ" ] && { [ -f "/mnt/sysroot/usr/share/zoneinfo/$TZ" ] || [ -f "/usr/share/zoneinfo/$TZ" ]; }; then\n'
+        'if [ -n "$TZ" ] && { [ -f "/mnt/sysroot/usr/share/zoneinfo/$TZ" ] '
+        '|| [ -f "/usr/share/zoneinfo/$TZ" ]; }; then\n'
         '  ln -sfn "../usr/share/zoneinfo/$TZ" "$ETC/localtime"\n'
         "fi\n"
         'if [ -f "$C/llm_url" ]; then\n'
@@ -717,10 +808,12 @@ def build_pxe_kickstart(
         "fi\n"
         'ADMIN=""\n'
         'if [ -f /etc/awnix/install.json ]; then\n'
-        '  ADMIN=$(python3 -c \'import json; print(json.load(open("/etc/awnix/install.json")).get("admin_user",""))\' 2>/dev/null || true)\n'
+        '  ADMIN=$(python3 -c \'import json; print(json.load(open('
+        '"/etc/awnix/install.json")).get("admin_user",""))\' 2>/dev/null || true)\n'
         "fi\n"
         'if [ -z "$ADMIN" ]; then\n'
-        '  ADMIN=$(awk -F: \'$3>=1000 && $1!="nobody" && $1!="greetd" {print $1; exit}\' /etc/passwd)\n'
+        '  ADMIN=$(awk -F: \'$3>=1000 && $1!="nobody" && $1!="greetd" '
+        "{print $1; exit}' /etc/passwd)\n"
         "fi\n"
         'if [ -n "$ADMIN" ]; then\n'
         "  cat > /etc/greetd/config.toml <<GREETD\n"
@@ -730,7 +823,9 @@ def build_pxe_kickstart(
         "command = \"awnix-session\"\n"
         "user = \"${ADMIN}\"\n\n"
         "[default_session]\n"
-        "command = \"tuigreet --time --asterisks --remember --remember-session --greeting 'AitherOS (awnix) | Desktop: Alt+Space = Commands' --sessions /usr/share/wayland-sessions --cmd awnix-session\"\n"
+        'command = "tuigreet --time --asterisks --remember --remember-session '
+        "--greeting 'AitherOS (awnix) | Desktop: Alt+Space = Commands' "
+        '--sessions /usr/share/wayland-sessions --cmd awnix-session"\n'
         "user = \"greetd\"\n"
         "GREETD\n"
         '  HOME_DIR=$(getent passwd "$ADMIN" | cut -d: -f6)\n'
@@ -803,7 +898,8 @@ def build_pxe_kickstart(
         'if [ -n "$MAC" ]; then\n'
         '  KVER=$(uname -r 2>/dev/null || echo "")\n'
         '  curl -fsS --max-time 10 -X POST -H "Content-Type: application/json" \\\n'
-        '    -d "{\\"mac\\":\\"$MAC\\",\\"status\\":\\"ok\\",\\"os\\":\\"awnix-installer\\",\\"kernel\\":\\"$KVER\\"}" \\\n'
+        '    -d "{\\"mac\\":\\"$MAC\\",\\"status\\":\\"ok\\",'
+        '\\"os\\":\\"awnix-installer\\",\\"kernel\\":\\"$KVER\\"}" \\\n'
         '    "$ACK_URL" || true\n'
         "fi\n"
         "%end\n"
@@ -818,10 +914,21 @@ def build_pxe_kickstart(
         "echo '=== awnix-pxe-fetch.log ==='; cat /tmp/awnix-pxe-fetch.log 2>/dev/null; "
         "echo '=== awnix-pxe-seed.log ==='; cat /tmp/awnix-pxe-seed.log 2>/dev/null; "
         "echo '=== dmesg ==='; dmesg | tail -n 80; } "
-        f'| curl -fsS -X POST --data-binary @- "{base}/api/v1/hosts/$MAC/logs?source=onerror" || true\n'
+        f'| curl -fsS -X POST --data-binary @- "{base}/api/v1/hosts/$MAC/logs?source=onerror" '
+        "|| true\n"
         "%end\n"
     )
-    return ssh_pw_line + base_txt.rstrip() + "\n\n" + fetch_block + body + nochroot_block + post_block + ack_block + onerror_block
+    return (
+        ssh_pw_line
+        + base_txt.rstrip()
+        + "\n\n"
+        + fetch_block
+        + body
+        + nochroot_block
+        + post_block
+        + ack_block
+        + onerror_block
+    )
 
 
 def cmd_image_import_iso(args: argparse.Namespace) -> int:
@@ -844,24 +951,37 @@ def cmd_image_import_iso(args: argparse.Namespace) -> int:
     elif shutil.which("7z"):
         subprocess.run(["7z", "x", "-y", f"-o{target_dir}", str(iso_path)], check=True)
     elif shutil.which("xorriso"):
-        subprocess.run(["xorriso", "-osirrox", "on", "-indev", str(iso_path), "-extract", "/", str(target_dir)], check=True)
+        subprocess.run(
+            [
+                "xorriso", "-osirrox", "on", "-indev", str(iso_path),
+                "-extract", "/", str(target_dir),
+            ],
+            check=True,
+        )
     elif sys.platform.startswith("linux") and shutil.which("mount"):
         mnt_dir = tempfile.mkdtemp(prefix="awboot-iso-mnt-")
-        sudo_prefix = ["sudo"] if (hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo")) else []
+        sudo_prefix = (
+            ["sudo"]
+            if (hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"))
+            else []
+        )
         mounted = False
         try:
-            subprocess.run([*sudo_prefix, "mount", "-o", "loop,ro", str(iso_path), mnt_dir], check=True)
+            subprocess.run(
+                [*sudo_prefix, "mount", "-o", "loop,ro", str(iso_path), mnt_dir], check=True
+            )
             mounted = True
             subprocess.run([*sudo_prefix, "cp", "-a", f"{mnt_dir}/.", f"{target_dir}/"], check=True)
         finally:
             if mounted:
                 subprocess.run([*sudo_prefix, "umount", mnt_dir], check=False)
-            try:
+            with contextlib.suppress(OSError):
                 os.rmdir(mnt_dir)
-            except OSError:
-                pass
         if sudo_prefix and hasattr(os, "getuid") and hasattr(os, "getgid"):
-            subprocess.run([*sudo_prefix, "chown", "-R", f"{os.getuid()}:{os.getgid()}", str(target_dir)], check=False)
+            subprocess.run(
+                [*sudo_prefix, "chown", "-R", f"{os.getuid()}:{os.getgid()}", str(target_dir)],
+                check=False,
+            )
         subprocess.run(["chmod", "-R", "u+rwX,go+rX", str(target_dir)], check=False)
     else:
         print("awboot: need bsdtar, 7z, xorriso, or Linux mount to extract ISO", file=sys.stderr)
@@ -922,7 +1042,15 @@ def cmd_image_import_iso(args: argparse.Namespace) -> int:
         notes=f"imported from {iso_path.name}",
     )
     saved = store.register_image(img)
-    _print({"imported": True, "image": saved.to_dict(), "has_container_tar": has_container, "pxe_ks": ks_url}, args.json)
+    _print(
+        {
+            "imported": True,
+            "image": saved.to_dict(),
+            "has_container_tar": has_container,
+            "pxe_ks": ks_url,
+        },
+        args.json,
+    )
     return 0
 
 
@@ -963,8 +1091,13 @@ def cmd_image_render_ks(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="awboot", description="Verifiable PXE, iPXE, UEFI HTTP Boot & bootc provisioning.")
-    p.add_argument("--state-dir", default=str(DEFAULT_STATE_DIR), help="State directory (default: ~/.awboot)")
+    p = argparse.ArgumentParser(
+        prog="awboot",
+        description="Verifiable PXE, iPXE, UEFI HTTP Boot & bootc provisioning.",
+    )
+    p.add_argument(
+        "--state-dir", default=str(DEFAULT_STATE_DIR), help="State directory (default: ~/.awboot)"
+    )
     p.add_argument("--json", action="store_true", help="Machine-readable JSON output")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -1029,25 +1162,57 @@ def build_parser() -> argparse.ArgumentParser:
     piv.add_argument("--artifacts-dir")
     piv.set_defaults(func=cmd_image_verify)
 
-    pii = pi_sub.add_parser("import-iso", help="Extract a bootc/awnix ISO, build pxe.ks + container.tar, and register it")
+    pii = pi_sub.add_parser(
+        "import-iso",
+        help="Extract a bootc/awnix ISO, build pxe.ks + container.tar, and register it",
+    )
     pii.add_argument("iso", help="Path to local .iso file")
     pii.add_argument("--name", required=True, help="Image name (e.g. awnix-hypr, awnix-ai)")
     pii.add_argument("--arch", default="x86_64", choices=["x86_64", "aarch64"])
     pii.add_argument("--layer", default="awnix")
-    pii.add_argument("--http-url", required=True, help="Public awboot HTTP base URL (e.g. http://192.0.2.10:8141)")
+    pii.add_argument(
+        "--http-url",
+        required=True,
+        help="Public awboot HTTP base URL (e.g. http://192.0.2.10:8141)",
+    )
     pii.add_argument("--artifacts-dir")
-    pii.add_argument("--ssh-pubkey", default="~/.ssh/authorized_keys", help="SSH pubkey file injected into installer RAM disk")
-    pii.add_argument("--ssh-password", default="awnix", help="Ephemeral installer root password for inst.sshd")
+    pii.add_argument(
+        "--ssh-pubkey",
+        default="~/.ssh/authorized_keys",
+        help="SSH pubkey file injected into installer RAM disk",
+    )
+    pii.add_argument(
+        "--ssh-password",
+        default="awnix",
+        help="Ephemeral installer root password for inst.sshd",
+    )
     pii.add_argument("--extra-kargs", default="")
-    pii.add_argument("--default-user", default="", help="Fallback admin username when no seed is present")
-    pii.add_argument("--default-password-hash", default="", help="Fallback SHA-512 crypt password hash")
-    pii.add_argument("--unattended", action="store_true", help="Emit unattended fallback storage+user in %pre when no seed is present")
+    pii.add_argument(
+        "--default-user", default="", help="Fallback admin username when no seed is present"
+    )
+    pii.add_argument(
+        "--default-password-hash", default="", help="Fallback SHA-512 crypt password hash"
+    )
+    pii.add_argument(
+        "--unattended",
+        action="store_true",
+        help="Emit unattended fallback storage+user in %pre when no seed is present",
+    )
     pii.add_argument("--oobe-url", default="https://aitherium.com/os/", help="OOBE browser URL")
-    pii.add_argument("--llm-url", default="http://127.0.0.1:10000/v1", help="Default local LLM URL in /etc/awsh/shell.yaml")
-    pii.add_argument("--timezone", default="", help="Default kickstart timezone (e.g. America/Los_Angeles)")
+    pii.add_argument(
+        "--llm-url",
+        default="http://127.0.0.1:10000/v1",
+        help="Default local LLM URL in /etc/awsh/shell.yaml",
+    )
+    pii.add_argument(
+        "--timezone", default="", help="Default kickstart timezone (e.g. America/Los_Angeles)"
+    )
     pii.set_defaults(func=cmd_image_import_iso)
 
-    prks = pi_sub.add_parser("render-ks", help="Regenerate pxe.ks from existing extracted osbuild-base.ks + osbuild.ks")
+    prks = pi_sub.add_parser(
+        "render-ks",
+        help="Regenerate pxe.ks from existing extracted osbuild-base.ks + osbuild.ks",
+    )
     prks.add_argument("name", help="Image artifact folder name (e.g. awnix-hypr)")
     prks.add_argument("--http-url", required=True, help="Public awboot HTTP base URL")
     prks.add_argument("--artifacts-dir")
@@ -1073,10 +1238,22 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--tftp-dir")
     ps.add_argument("--no-proxydhcp", action="store_true")
     ps.add_argument("--no-tftp", action="store_true")
-    ps.add_argument("--default-image", default="", help="Default registered image to serve for un-enrolled MACs")
+    ps.add_argument(
+        "--default-image",
+        default="",
+        help="Default registered image to serve for un-enrolled MACs",
+    )
     ps.add_argument("--default-admin", default="", help="Default seed admin username")
-    ps.add_argument("--default-ssh-pubkey", default="", help="Default SSH pubkey string or file path for seeds")
-    ps.add_argument("--default-password-hash", default="", help="Default SHA-512 crypt password hash for seeds")
+    ps.add_argument(
+        "--default-ssh-pubkey",
+        default="",
+        help="Default SSH pubkey string or file path for seeds",
+    )
+    ps.add_argument(
+        "--default-password-hash",
+        default="",
+        help="Default SHA-512 crypt password hash for seeds",
+    )
     ps.add_argument("--default-wipe", action="store_true", help="Default seed wipe=true, disk=auto")
     ps.add_argument("--default-timezone", default="", help="Default seed timezone")
     ps.add_argument("--default-llm-url", default="", help="Default seed llm_url")
@@ -1086,12 +1263,22 @@ def build_parser() -> argparse.ArgumentParser:
     # reimage
     pr = sub.add_parser("reimage", help="Remote in-place bootc reimage over SSH")
     pr.add_argument("target", help="SSH target (user@host)")
-    pr.add_argument("--image", required=True, help="Staged OCI image (e.g. localhost/awnix-hypr-gpu:arm64)")
+    pr.add_argument(
+        "--image",
+        required=True,
+        help="Staged OCI image (e.g. localhost/awnix-hypr-gpu:arm64)",
+    )
     pr.add_argument("--confirm-serial", default="")
     pr.add_argument("--ssh-key", default="")
-    pr.add_argument("--apply", action="store_true", help="Apply reimage (default is read-only preflight)")
-    pr.add_argument("--reboot", action="store_true", help="Reboot host after staging and verification")
-    pr.add_argument("--print-script", action="store_true", help="Print the remote script without running SSH")
+    pr.add_argument(
+        "--apply", action="store_true", help="Apply reimage (default is read-only preflight)"
+    )
+    pr.add_argument(
+        "--reboot", action="store_true", help="Reboot host after staging and verification"
+    )
+    pr.add_argument(
+        "--print-script", action="store_true", help="Print the remote script without running SSH"
+    )
     pr.set_defaults(func=cmd_reimage)
 
     # doctor
@@ -1107,10 +1294,21 @@ def build_parser() -> argparse.ArgumentParser:
     pe.set_defaults(func=cmd_events)
 
     # usb-write (Windows/WSL2 elevated USB-only raw ISO flasher)
-    pu = sub.add_parser("usb-write", help="Flash a verified ISO to a USB disk (USB-only safety guard)")
+    pu = sub.add_parser(
+        "usb-write", help="Flash a verified ISO to a USB disk (USB-only safety guard)"
+    )
     pu.add_argument("iso", help="Path to ISO (Windows C:\\... or WSL /var/mnt/c/...)")
-    pu.add_argument("--disk", type=int, required=True, help="Target Windows PhysicalDrive number (must be BusType=USB)")
-    pu.add_argument("--seed", default="", help="Optional AWNIX_SEED folder or awnix-seed.json to append on the SAME stick")
+    pu.add_argument(
+        "--disk",
+        type=int,
+        required=True,
+        help="Target Windows PhysicalDrive number (must be BusType=USB)",
+    )
+    pu.add_argument(
+        "--seed",
+        default="",
+        help="Optional AWNIX_SEED folder or awnix-seed.json to append on the SAME stick",
+    )
     pu.add_argument("--yes", action="store_true", help="Confirm destructive write to the USB disk")
     pu.set_defaults(func=cmd_usb_write)
 

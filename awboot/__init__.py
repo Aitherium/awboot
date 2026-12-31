@@ -19,7 +19,6 @@ from .store import BootStore
 __version__ = "0.1.0"
 
 __all__ = [
-    "__version__",
     "ARCH_BY_PXE_CODE",
     "PXE_ARCH_AARCH64_HTTP",
     "PXE_ARCH_AARCH64_UEFI",
@@ -32,5 +31,6 @@ __all__ = [
     "BootStore",
     "HostRecord",
     "HostState",
+    "__version__",
     "normalize_mac",
 ]

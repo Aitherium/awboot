@@ -149,14 +149,14 @@ class BootHTTPServer:
                 return start, end
 
             def _serve_artifact(self, path: str, *, head_only: bool = False) -> None:
-                rel = path[len("/artifacts/") :].lstrip("/")
-                if not rel or ".." in rel or "\\" in rel:
+                from urllib.parse import unquote
+
+                rel = unquote(path[len("/artifacts/") :]).lstrip("/")
+                if not rel or ".." in rel or "\\" in rel or "\x00" in rel:
                     self._send_json(400, {"error": "invalid artifact path"})
                     return
                 target = (parent.artifacts_dir / rel).resolve()
-                try:
-                    target.relative_to(parent.artifacts_dir)
-                except ValueError:
+                if not target.is_relative_to(parent.artifacts_dir):
                     self._send_json(403, {"error": "forbidden"})
                     return
                 if not target.is_file():
@@ -413,15 +413,17 @@ class BootHTTPServer:
                         self._send_text(200, script)
                         return
                 img = parent.store.get_image(host.image_name) if (host and host.image_name) else None
-                script = render_ipxe(host, img, base_url=parent.base_url)
                 if host and host.state == HostState.PXE_ONCE and img and img.kernel:
-                    # One-shot guard: transition to installing immediately so a reboot cannot loop
-                    parent.store.set_host_state(
+                    # Atomic one-shot guard: only the first concurrent request gets the installer
+                    # script; any simultaneous second fetch sees INSTALLING and exits to local disk.
+                    claimed = parent.store.claim_pxe_once(
                         host.mac,
-                        HostState.INSTALLING,
                         reason="pxe_once script served",
                         last_ip=self.client_address[0],
                     )
+                    if claimed is None:
+                        host = parent.store.get_host(mac)
+                script = render_ipxe(host, img, base_url=parent.base_url)
                 parent.store.record_event(mac, "ipxe_served", {"peer": self.client_address[0], "state": host.state.value if host else "unknown"})
                 self._send_text(200, script)
 
@@ -470,6 +472,10 @@ class BootHTTPServer:
                     host_dir = parent.logs_dir / mac.replace(":", "-")
                     host_dir.mkdir(parents=True, exist_ok=True)
                     out_file = host_dir / f"{ts}-{safe_source}.log"
+                    suffix = 1
+                    while out_file.exists():
+                        out_file = host_dir / f"{ts}-{safe_source}-{suffix}.log"
+                        suffix += 1
                     out_file.write_text(content, encoding="utf-8")
                     parent.store.record_event(
                         mac,

@@ -134,9 +134,20 @@ class TFTPServer:
                 oack_parts += b"tsize\x00" + str(len(data)).encode("ascii") + b"\x00"
 
             if oack_parts:
-                xfer.sendto(struct.pack("!H", OP_OACK) + bytes(oack_parts), addr)
-                ack, _ = xfer.recvfrom(512)
-                if len(ack) < 4 or struct.unpack("!HH", ack[:4]) != (OP_ACK, 0):
+                oack_pkt = struct.pack("!H", OP_OACK) + bytes(oack_parts)
+                oack_acked = False
+                for _attempt in range(3):
+                    xfer.sendto(oack_pkt, addr)
+                    try:
+                        ack, peer = xfer.recvfrom(512)
+                        if peer != addr:
+                            continue
+                        if len(ack) >= 4 and struct.unpack("!HH", ack[:4]) == (OP_ACK, 0):
+                            oack_acked = True
+                            break
+                    except socket.timeout:
+                        continue
+                if not oack_acked:
                     return
 
             block = 1
@@ -148,7 +159,9 @@ class TFTPServer:
                 for _attempt in range(3):
                     xfer.sendto(pkt, addr)
                     try:
-                        ack, _ = xfer.recvfrom(512)
+                        ack, peer = xfer.recvfrom(512)
+                        if peer != addr:
+                            continue
                         if len(ack) >= 4 and struct.unpack("!HH", ack[:4]) == (OP_ACK, block & 0xFFFF):
                             acked = True
                             break
@@ -162,6 +175,8 @@ class TFTPServer:
                     break
             if self.on_event:
                 self.on_event("-", "tftp_served", {"file": filename, "bytes": len(data), "peer": addr[0]})
+        except OSError:
+            return
         finally:
             xfer.close()
 
