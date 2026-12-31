@@ -147,13 +147,14 @@ class BootStore:
         img = self.get_image(name)
         if not img:
             return {"ok": False, "error": f"image {name!r} not registered"}
+        root = artifacts_dir.resolve()
         checks: List[Dict[str, Any]] = []
         ok = True
         for label, rel in (("kernel", img.kernel), ("initrd", img.initrd)):
             if not rel:
                 continue
-            p = (artifacts_dir / rel).resolve()
-            if not str(p).startswith(str(artifacts_dir.resolve())):
+            p = (root / rel).resolve()
+            if not p.is_relative_to(root):
                 ok = False
                 checks.append({"artifact": label, "path": rel, "ok": False, "error": "path escapes artifacts_dir"})
                 continue
@@ -163,8 +164,11 @@ class BootStore:
                 continue
             checks.append({"artifact": label, "path": rel, "ok": True, "size": p.stat().st_size, "sha256": sha256_file(p)})
         if img.sha256 and img.rootfs_url and not img.rootfs_url.startswith(("http://", "https://")):
-            p = (artifacts_dir / img.rootfs_url).resolve()
-            if not p.is_file():
+            p = (root / img.rootfs_url).resolve()
+            if not p.is_relative_to(root):
+                ok = False
+                checks.append({"artifact": "rootfs", "path": img.rootfs_url, "ok": False, "error": "path escapes artifacts_dir"})
+            elif not p.is_file():
                 ok = False
                 checks.append({"artifact": "rootfs", "path": img.rootfs_url, "ok": False, "error": "missing"})
             else:
@@ -312,6 +316,51 @@ class BootStore:
                 ),
             )
             updated = conn.execute("SELECT * FROM hosts WHERE mac = ?", (norm,)).fetchone()
+        return self._row_to_host(updated)
+
+    def claim_pxe_once(
+        self,
+        mac: str,
+        *,
+        reason: str = "pxe_once script served",
+        last_ip: Optional[str] = None,
+    ) -> Optional[HostRecord]:
+        """Atomically transition a host from pxe_once -> installing.
+
+        Returns the updated HostRecord if this caller won the one-shot claim,
+        or None if the host was no longer in pxe_once (preventing concurrent
+        iPXE fetches from both booting an installer).
+        """
+        norm = normalize_mac(mac)
+        now = _utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE hosts
+                SET state = ?, last_ip = COALESCE(?, last_ip), updated_at = ?
+                WHERE mac = ? AND state = ?
+                """,
+                (HostState.INSTALLING.value, last_ip, now, norm, HostState.PXE_ONCE.value),
+            )
+            if cur.rowcount != 1:
+                return None
+            updated = conn.execute("SELECT * FROM hosts WHERE mac = ?", (norm,)).fetchone()
+            conn.execute(
+                "INSERT INTO boot_events (ts, mac, event_type, detail_json) VALUES (?, ?, ?, ?)",
+                (
+                    now,
+                    norm,
+                    "state_change",
+                    json.dumps(
+                        {
+                            "from": HostState.PXE_ONCE.value,
+                            "to": HostState.INSTALLING.value,
+                            "image": updated["image_name"],
+                            "reason": reason,
+                        }
+                    ),
+                ),
+            )
         return self._row_to_host(updated)
 
     def record_boot_ack(

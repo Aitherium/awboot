@@ -8,6 +8,11 @@ from typing import Any, Dict, Optional
 from .models import BootImage, HostRecord, HostState
 
 
+def _safe_line(value: str) -> str:
+    """Strip CR/LF/NUL so an interpolated value can never inject a new iPXE command."""
+    return " ".join(str(value or "").replace("\x00", "").splitlines()).strip()
+
+
 def render_ipxe(
     host: Optional[HostRecord],
     image: Optional[BootImage],
@@ -23,7 +28,7 @@ def render_ipxe(
     allow_unknown=False and no default_image is configured) exit cleanly to
     local disk so bare-metal machines never get trapped in a PXE boot loop.
     """
-    base = base_url.rstrip("/")
+    base = _safe_line(base_url).rstrip("/")
     if host is None:
         if default_image is not None and default_mac:
             short = default_mac.replace(":", "")[-6:]
@@ -48,49 +53,55 @@ def render_ipxe(
                 f"chain {base}/boot/${{net0/mac}}.ipxe || exit 0\n"
             )
 
+    hostname = _safe_line(host.hostname)
+    mac = _safe_line(host.mac)
     if host.state not in (HostState.PXE_ONCE, HostState.STAGED):
         return (
             "#!ipxe\n"
-            f"echo awboot: {host.hostname} ({host.mac}) state={host.state.value} -- booting local disk\n"
+            f"echo awboot: {hostname} ({mac}) state={host.state.value} -- booting local disk\n"
             "exit 0\n"
         )
 
-    if image is None or not image.kernel:
+    if image is None or not _safe_line(image.kernel):
         return (
             "#!ipxe\n"
-            f"echo awboot: {host.hostname} ({host.mac}) missing boot image/kernel -- exiting to local disk\n"
+            f"echo awboot: {hostname} ({mac}) missing boot image/kernel -- exiting to local disk\n"
             "exit 0\n"
         )
 
-    kernel_url = image.kernel if image.kernel.startswith(("http://", "https://")) else f"{base}/artifacts/{image.kernel.lstrip('/')}"
+    img_kernel = _safe_line(image.kernel)
+    img_initrd = _safe_line(image.initrd)
+    img_name = _safe_line(image.name)
+    kernel_url = img_kernel if img_kernel.startswith(("http://", "https://")) else f"{base}/artifacts/{img_kernel.lstrip('/')}"
     initrd_url = ""
-    if image.initrd:
-        initrd_url = image.initrd if image.initrd.startswith(("http://", "https://")) else f"{base}/artifacts/{image.initrd.lstrip('/')}"
+    if img_initrd:
+        initrd_url = img_initrd if img_initrd.startswith(("http://", "https://")) else f"{base}/artifacts/{img_initrd.lstrip('/')}"
 
-    seed_url = f"{base}/seed/{host.mac}.json"
+    seed_url = f"{base}/seed/{mac}.json"
     ack_url = f"{base}/api/v1/boot/ack"
 
     kargs = [
-        f"awnix.hostname={host.hostname}",
-        f"awnix.mac={host.mac}",
+        f"awnix.hostname={hostname}",
+        f"awnix.mac={mac}",
         f"awnix.seed={seed_url}",
         f"awnix.ack={ack_url}",
     ]
-    if image.rootfs_url:
-        rurl = image.rootfs_url if image.rootfs_url.startswith(("http://", "https://")) else f"{base}/artifacts/{image.rootfs_url.lstrip('/')}"
+    img_rootfs = _safe_line(image.rootfs_url)
+    if img_rootfs:
+        rurl = img_rootfs if img_rootfs.startswith(("http://", "https://")) else f"{base}/artifacts/{img_rootfs.lstrip('/')}"
         kargs.append(f"awnix.rootfs={rurl}")
-    if image.sha256:
-        kargs.append(f"awnix.sha256={image.sha256}")
-    if image.oci_ref:
-        kargs.append(f"awnix.oci={image.oci_ref}")
-    if image.kernel_args:
-        kargs.append(image.kernel_args.strip())
-    if host.extra_kargs:
-        kargs.append(host.extra_kargs.strip())
+    if _safe_line(image.sha256):
+        kargs.append(f"awnix.sha256={_safe_line(image.sha256)}")
+    if _safe_line(image.oci_ref):
+        kargs.append(f"awnix.oci={_safe_line(image.oci_ref)}")
+    if _safe_line(image.kernel_args):
+        kargs.append(_safe_line(image.kernel_args))
+    if _safe_line(host.extra_kargs):
+        kargs.append(_safe_line(host.extra_kargs))
 
     lines = [
         "#!ipxe",
-        f"echo awboot: provisioning {host.hostname} ({host.mac}, {host.arch.value}) -> {image.name}",
+        f"echo awboot: provisioning {hostname} ({mac}, {host.arch.value}) -> {img_name}",
     ]
     if initrd_url:
         initrd_name = initrd_url.rsplit("/", 1)[-1]

@@ -63,7 +63,8 @@ def parse_pxe_packet(pkt: bytes) -> Optional[Dict[str, object]]:
     chaddr = pkt[28:34]
     mac = normalize_mac(chaddr.hex())
     opts = parse_dhcp_options(pkt[240:])
-    msg_type = opts.get(53, b"\x00")[0] if 53 in opts else 0
+    opt53 = opts.get(53, b"")
+    msg_type = opt53[0] if opt53 else 0
     if msg_type not in (DHCPDISCOVER, DHCPREQUEST):
         return None
     vendor = opts.get(60, b"").decode("ascii", errors="ignore")
@@ -94,10 +95,13 @@ def build_proxy_reply(
     bootfile: str,
 ) -> bytes:
     """Build a valid ProxyDHCP DHCPOFFER / DHCPACK packet (yiaddr=0.0.0.0)."""
+    bootfile_bytes = bootfile.encode("ascii")
+    if len(bootfile_bytes) > 255:
+        raise ValueError(f"bootfile exceeds DHCP Option 67 255-byte limit ({len(bootfile_bytes)} bytes)")
     reply_type = DHCPOFFER if req["msg_type"] == DHCPDISCOVER else DHCPACK
     is_http = bool(req["is_http_boot"])
     siaddr = socket.inet_aton(server_ip)
-    file_bytes = bootfile.encode("ascii")[:127].ljust(128, b"\x00")
+    file_bytes = bootfile_bytes[:127].ljust(128, b"\x00")
     chaddr16 = bytes(req["chaddr"]).ljust(16, b"\x00")
 
     header = bytearray(236)
@@ -117,7 +121,7 @@ def build_proxy_reply(
     opts += bytes([53, 1, reply_type])
     opts += bytes([54, 4]) + siaddr
     opts += bytes([60, len(vendor_class)]) + vendor_class
-    opts += bytes([67, len(bootfile.encode("ascii"))]) + bootfile.encode("ascii")
+    opts += bytes([67, len(bootfile_bytes)]) + bootfile_bytes
     if not is_http:
         # Option 43 sub-option 6 (PXE_DISCOVERY_CONTROL = 0x08 -> use bootfile directly)
         v43 = bytes([6, 1, 0x08, 255])
@@ -184,11 +188,15 @@ class ProxyDHCPServer:
                 continue
             except OSError:
                 break
-            req = parse_pxe_packet(pkt)
-            if not req:
+            try:
+                req = parse_pxe_packet(pkt)
+                if not req:
+                    continue
+                bootfile = self.bootfile_resolver(req)
+                reply = build_proxy_reply(req, server_ip=self.server_ip, bootfile=bootfile)
+            except Exception as exc:  # noqa: BLE001 - one bad UDP packet must not kill server
+                logger.warning("proxydhcp ignored malformed packet from %s: %s", addr, exc)
                 continue
-            bootfile = self.bootfile_resolver(req)
-            reply = build_proxy_reply(req, server_ip=self.server_ip, bootfile=bootfile)
             # RFC 2131: DHCPDISCOVER arrives from 0.0.0.0:68; sending back to
             # 0.0.0.0 routes to loopback on Linux instead of broadcasting on LAN.
             dest = ("255.255.255.255", addr[1] or 68) if addr[0] in ("0.0.0.0", "") else addr

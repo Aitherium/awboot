@@ -91,7 +91,7 @@ sudo -n mkdir -p "$DEPLOY/etc/NetworkManager/system-connections" "$DEPLOY/etc/ss
 for src in /etc/NetworkManager/system-connections/*.nmconnection /run/NetworkManager/system-connections/netplan-NM-*.nmconnection; do
   [ -f "$src" ] || continue
   base=$(basename "$src")
-  sudo -n sh -c "grep -v '^interface-name=' '$src' > '$DEPLOY/etc/NetworkManager/system-connections/$base' && chmod 600 '$DEPLOY/etc/NetworkManager/system-connections/$base'"
+  sudo -n sh -c "grep -v '^interface-name=' \"\$1\" > \"\$2\" && chmod 600 \"\$2\"" _ "$src" "$DEPLOY/etc/NetworkManager/system-connections/$base"
 done
 
 if sudo -n test -d /var/lib/tailscale; then
@@ -102,7 +102,7 @@ if [ -f "$SSH_KEYS_SRC" ]; then
   sudo -n chmod 700 "$VAR/roothome/.ssh"
   sudo -n chmod 600 "$VAR/roothome/.ssh/authorized_keys"
 fi
-sudo -n sh -c "printf 'PermitRootLogin prohibit-password\\nPubkeyAuthentication yes\\n' > '$DEPLOY/etc/ssh/sshd_config.d/99-awboot-ssh.conf'"
+sudo -n sh -c 'printf "PermitRootLogin prohibit-password\nPubkeyAuthentication yes\n" > "$1"' _ "$DEPLOY/etc/ssh/sshd_config.d/99-awboot-ssh.conf"
 sudo -n chown -R 0:0 "$DEPLOY/etc/NetworkManager/system-connections" "$DEPLOY/etc/ssh/sshd_config.d/99-awboot-ssh.conf" "$VAR/lib/tailscale" "$VAR/roothome/.ssh"
 
 # First-boot SELinux relabel unit so copied NM/Tailscale/SSH trees work under SELinux enforcing
@@ -134,12 +134,28 @@ fi
 
 def run_remote_reimage(spec: ReimageSpec, *, timeout: int = 900) -> Dict[str, Any]:
     """Execute preflight or apply on a remote host via SSH."""
+    if not spec.ssh_target or spec.ssh_target.strip().startswith("-"):
+        raise ValueError(f"invalid ssh_target: {spec.ssh_target!r}")
     script = build_remote_reimage_script(spec)
     cmd: List[str] = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
     if spec.ssh_key:
         cmd += ["-i", spec.ssh_key]
-    cmd += [spec.ssh_target, "bash", "-s"]
-    proc = subprocess.run(cmd, input=script, text=True, capture_output=True, timeout=timeout)
+    cmd += ["--", spec.ssh_target, "bash", "-s"]
+    try:
+        proc = subprocess.run(
+            cmd, input=script, text=True, capture_output=True, timeout=timeout, check=False
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {
+            "ok": False,
+            "returncode": -1,
+            "dry_run": spec.dry_run,
+            "ssh_target": spec.ssh_target,
+            "image": spec.image,
+            "secure_boot_warning": "",
+            "stdout": "",
+            "stderr": str(exc),
+        }
     sb_warning = ""
     if "SecureBoot enabled" in proc.stdout:
         sb_warning = (
